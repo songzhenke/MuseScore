@@ -988,6 +988,9 @@ void ChordLayout::layoutArticulations(Chord* item, LayoutContext& ctx)
                     }
                 }
             }
+            if (const auto edge = computeJianpuArticulationEdge(item, false, ctx)) {
+                y = std::max(y, *edge + minDist - a->ldata()->bbox().top());
+            }
             if (prevVisibleArticulation && (prevVisibleArticulation->up() == a->up())) {
                 int staffBottom = (staffType->lines() - 2) * 2;
                 if ((headSide && item->downLine() < staffBottom)
@@ -995,6 +998,10 @@ void ChordLayout::layoutArticulations(Chord* item, LayoutContext& ctx)
                     y += _spatium;
                 } else {
                     y += prevVisibleArticulation->height() + minDist;
+                }
+                if (item->onJianpuStaff()) {
+                    y = std::max(y, prevVisibleArticulation->y() + prevVisibleArticulation->ldata()->bbox().bottom()
+                                 + minDist - a->ldata()->bbox().top());
                 }
             }
             // center symbol
@@ -1050,11 +1057,18 @@ void ChordLayout::layoutArticulations(Chord* item, LayoutContext& ctx)
                     }
                 }
             }
+            if (const auto edge = computeJianpuArticulationEdge(item, true, ctx)) {
+                y = std::min(y, *edge - minDist - a->ldata()->bbox().bottom());
+            }
             if (prevVisibleArticulation && (prevVisibleArticulation->up() == a->up())) {
                 if ((headSide && item->upLine() > 2) || (!headSide && !muse::RealIsEqualOrLess(y, 0.0))) {
                     y -= item->spatium();
                 } else {
                     y -= prevVisibleArticulation->height() + minDist;
+                }
+                if (item->onJianpuStaff()) {
+                    y = std::min(y, prevVisibleArticulation->y() + prevVisibleArticulation->ldata()->bbox().top()
+                                 - minDist - a->ldata()->bbox().bottom());
                 }
             }
         }
@@ -1204,11 +1218,17 @@ void ChordLayout::layoutArticulations2(Chord* item, LayoutContext& ctx, bool lay
             TLayout::layoutItem(a, ctx);
             if (a->up()) {
                 a->setPos(!item->up() || !a->isBasicArticulation() ? headSideX : stemSideX, staffTopY + kearnHeight - yOffset);
+                if (const auto edge = computeJianpuArticulationEdge(item, true, ctx)) {
+                    a->setPos(a->x(), std::min(a->y(), *edge - minDist - a->ldata()->bbox().bottom()));
+                }
                 if (a->visible()) {
                     staffTopY = a->y() - a->height() - minDist + yOffset;
                 }
             } else {
                 a->setPos(item->up() || !a->isBasicArticulation() ? headSideX : stemSideX, staffBotY - kearnHeight - yOffset);
+                if (const auto edge = computeJianpuArticulationEdge(item, false, ctx)) {
+                    a->setPos(a->x(), std::max(a->y(), *edge + minDist - a->ldata()->bbox().top()));
+                }
                 if (a->visible()) {
                     staffBotY = a->y() + a->height() + minDist + yOffset;
                 }
@@ -4027,4 +4047,49 @@ void ChordLayout::addLineAttachPoints(Spanner* spanner)
     // The y() is irrelevant anyway for horizontal spacing.
     startNote->addStartLineAttachPoint(PointF(startX, 0.0), spanner);
     endNote->addEndLineAttachPoint(PointF(endX, 0.0), spanner);
+}
+
+std::optional<double> ChordLayout::computeJianpuArticulationEdge(const Chord* chord, bool above, const LayoutContext& ctx)
+{
+    if (!chord->onJianpuStaff()) {
+        return std::nullopt;
+    }
+
+    std::optional<double> edge;
+    // Chord shapes also contain unrelated attachments, so only use the note and octave-dot bounds.
+    const Shape shape = chord->shape();
+    for (const ShapeElement& element : shape.elements()) {
+        const EngravingItem* item = element.item();
+        if (!item || (item->type() != ElementType::NOTE && item->type() != ElementType::JIANPU_OCTAVE_DOT)
+            || !item->visible()) {
+            continue;
+        }
+        const double candidate = above ? element.top() : element.bottom();
+        edge = edge ? (above ? std::min(*edge, candidate) : std::max(*edge, candidate)) : candidate;
+    }
+
+    const Beam* beam = chord->beam();
+    const PlacementV placement = above ? PlacementV::ABOVE : PlacementV::BELOW;
+    if (beam && ctx.conf().styleV(Sid::jianpuDiminutionBeamPlacement).value<PlacementV>() == placement) {
+        // Use the standard horizontal beam position in both layout passes.
+        const double mag = chord->mag();
+        const double halfHeight = chord->staff()->staffTypeForElement(chord)->jianpuBoxH() * mag * 0.5;
+        const double halfThickness = ctx.conf().styleAbsolute(Sid::jianpuDiminutionBeamThickness) * mag * 0.5;
+        double stack = jianpuBeamOffset(chord, placement, ctx);
+        if (above) {
+            for (const ChordRest* cr : beam->elements()) {
+                if (!cr->isChord()) {
+                    continue;
+                }
+                const auto& dots = toChord(cr)->upNote()->jianpuOctaveDots();
+                const double dotStack = !dots.empty() && dots.front()->ldata()->above
+                                        ? dots.size() * ctx.conf().styleAbsolute(Sid::jianpuOctaveDotDistance) * mag : 0.0;
+                stack = std::max(stack, jianpuBeamOffset(toChord(cr), placement, ctx) + dotStack);
+            }
+        }
+        const double beamEdge = chord->upNote()->pos().y() + (above ? -(halfHeight + stack + halfThickness)
+                                                                    : halfHeight + stack + halfThickness);
+        edge = edge ? (above ? std::min(*edge, beamEdge) : std::max(*edge, beamEdge)) : beamEdge;
+    }
+    return edge;
 }
